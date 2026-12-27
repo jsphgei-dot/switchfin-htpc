@@ -100,8 +100,9 @@ jobs:
           for pkg in glfw-3.5.1-1 curl-8.23.0-3 mpv-0.42.0-2 libmupdf-1.28.6-3 libwebp-1.6.0-1; do
             curl -fsSLO "https://github.com/dragonflylee/switchfin/releases/download/mingw-packages/mingw-w64-x86_64-$pkg-any.pkg.tar.zst"
           done
-          pacman -U --noconfirm ./*.pkg.tar.zst
           curl -fsSLO https://github.com/rainers/cv2pdb/releases/download/v0.54/cv2pdb-0.54.zip
+          # Last, since Switchfin's curl package has only the library and takes the curl command away
+          pacman -U --noconfirm ./*.pkg.tar.zst
           unzip cv2pdb-0.54.zip cv2pdb64.exe -d /usr/bin
 
       - name: Build
