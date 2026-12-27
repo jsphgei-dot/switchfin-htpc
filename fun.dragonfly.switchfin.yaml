@@ -155,6 +155,8 @@ modules:
         path: patches/htpc/0002-fix-load-the-chosen-subtitle-file-while-the-server-t.patch
       - type: patch
         path: patches/htpc/0003-feat-set-languages-per-show-and-keep-track-choices-b.patch
+      - type: patch
+        path: patches/htpc/0004-fix-stop-the-old-conversion-when-a-new-stream-replac.patch
       - type: file
         path: switchfin.svg
         dest: scripts

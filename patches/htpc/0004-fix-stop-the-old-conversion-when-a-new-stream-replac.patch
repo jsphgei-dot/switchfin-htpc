@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:55:05 -0800
+Subject: [PATCH 4/6] fix: stop the old conversion when a new stream replaces
+ it
+
+The stop report of a replaced stream carried the new stream's session, so the server kept converting the old one for a minute
+and could end the new one. The next episode was also reported as stopped at 0.
+---
+ app/include/activity/player_view.hpp |  4 ++++
+ app/include/api/jellyfin/media.hpp   |  1 +
+ app/src/activity/player_view.cpp     | 20 ++++++++++++++++++--
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/app/include/activity/player_view.hpp b/app/include/activity/player_view.hpp
+index 658ab7f..c2cdadc 100644
+--- a/app/include/activity/player_view.hpp
++++ b/app/include/activity/player_view.hpp
+@@ -41,6 +41,8 @@ private:
+     bool playIndex(int index);
+     void reportStart();
+     void reportStop();
++    /// @brief Have the server end the conversion that a new stream replaces
++    void stopConversion();
+     void reportPlay(bool isPaused = false);
+     void requestDanmaku();
+     bool toggleQuality();
+@@ -52,6 +54,8 @@ private:
+     /// @brief DirectPlay, Transcode
+     std::string playMethod;
+     std::string playSessionId;
++    /// @brief The session of the file mpv has open, which stays the old one until a new stream starts
++    std::string openSessionId;
+     jellyfin::Source stream;
+     std::vector<jellyfin::MediaChapter> chapters;
+     std::vector<jellyfin::Episode> episodes;
+diff --git a/app/include/api/jellyfin/media.hpp b/app/include/api/jellyfin/media.hpp
+index a4e4ccb..4f65650 100644
+--- a/app/include/api/jellyfin/media.hpp
++++ b/app/include/api/jellyfin/media.hpp
+@@ -46,6 +46,7 @@ const std::string_view apiAudio = "/Audio/{}/stream?{}";
+ const std::string_view apiPlayStart = "/Sessions/Playing";
+ const std::string_view apiPlayStop = "/Sessions/Playing/Stopped";
+ const std::string_view apiPlaying = "/Sessions/Playing/Progress";
++const std::string_view apiActiveEncodings = "/Videos/ActiveEncodings?{}";
+ 
+ const std::string imageTypePrimary = "Primary";
+ const std::string imageTypeLogo = "Logo";
+diff --git a/app/src/activity/player_view.cpp b/app/src/activity/player_view.cpp
+index 3a1fd29..a44bb9a 100644
+--- a/app/src/activity/player_view.cpp
++++ b/app/src/activity/player_view.cpp
+@@ -59,8 +59,12 @@ PlayerView::PlayerView(const jellyfin::Item& item, const uint64_t seekTicks, con
+         case MpvEventEnum::LOADING_END:
+             this->reportStart();
+             break;
++        case MpvEventEnum::START_FILE:
++            this->openSessionId = this->playSessionId;
++            break;
+         case MpvEventEnum::MPV_STOP:
+-            this->reportStop();
++            // A replaced stream ends after the new one has its session, and must not stop that one
++            if (this->openSessionId == this->playSessionId) this->reportStop();
+             break;
+         case MpvEventEnum::MPV_LOADED: {
+             PlayerSetting::applyTrackSelection(
+@@ -177,6 +181,8 @@ bool PlayerView::playIndex(int index) {
+     if (index < 0 || index >= (int)this->episodes.size()) {
+         return VideoView::close();
+     }
++    // Report the end while the item and position are still those of the old video
++    if (!MPVCore::instance().isStopped()) this->reportStop();
+     MPVCore::instance().reset();
+ 
+     auto& item = this->episodes.at(index);
+@@ -385,7 +391,6 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+ 
+             auto& mpv = MPVCore::instance();
+             auto& svr = AppConfig::instance().getUrl();
+-            this->playSessionId = r.PlaySessionId;
+ 
+             for (auto& item : r.MediaSources) {
+                 std::stringstream ssextra;
+@@ -432,6 +437,8 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+                 if (url.empty()) url = svr + staticStreamUrl(this->itemId, item, r.PlaySessionId);
+                 brls::Logger::debug("PlaybackInfo {} {}", method, nlohmann::json(item).dump());
+ 
++                this->stopConversion();
++                this->playSessionId = r.PlaySessionId;
+                 this->playMethod = std::move(method);
+                 this->stream = std::move(item);
+                 const bool direct = this->playMethod != jellyfin::methodTranscode;
+@@ -482,6 +489,15 @@ void PlayerView::reportStop() {
+     this->liveStreamId.clear();
+ }
+ 
++void PlayerView::stopConversion() {
++    if (this->playSessionId.empty() || this->playMethod != jellyfin::methodTranscode) return;
++    const std::string query = HTTP::encode_form({
++        {"deviceId", AppConfig::instance().getDeviceId()},
++        {"playSessionId", this->playSessionId},
++    });
++    jellyfin::deleteJSON<nlohmann::json>([](...) {}, nullptr, jellyfin::apiActiveEncodings, query);
++}
++
+ void PlayerView::reportPlay(bool isPaused) {
+     // video_progress only advances on whole seconds and could move the position backwards
+     uint64_t ticks = MPVCore::instance().playback_time * jellyfin::PLAYTICKS;

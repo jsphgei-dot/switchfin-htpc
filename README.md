@@ -15,6 +15,9 @@ settings folder, so your sign in and shortcuts carry over.
   Audio and subtitles picked while watching carry over to the show's next episodes and leave those defaults alone. Turn
   that off with **Keep for next episodes** in the player's settings. Changing one never changes the other. Both are
   saved in Switchfin on that PC, not on the Jellyfin server.
+* **Quality changes and the next episode don't trip up the server** (`0004`). After either, Switchfin sent the end of
+  the old stream under the new stream's name. The server kept converting the old one for a minute and could stop the
+  new one. The next episode could also lose its place.
 
 The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
 
