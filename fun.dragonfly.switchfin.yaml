@@ -153,6 +153,8 @@ modules:
         path: patches/htpc/0001-fix-reset-the-opengl-state-before-libmpv-draws.patch
       - type: patch
         path: patches/htpc/0002-fix-load-the-chosen-subtitle-file-while-the-server-t.patch
+      - type: patch
+        path: patches/htpc/0003-feat-set-languages-per-show-and-keep-track-choices-b.patch
       - type: file
         path: switchfin.svg
         dest: scripts

@@ -11,6 +11,10 @@ settings folder, so your sign in and shortcuts carry over.
   before. It showed with Intel Gen11 graphics on Linux, after going from a 10 bit video to an 8 bit one.
 * **Subtitles show at a lower quality** (`0002`). Switchfin 1.0.1 left out subtitle files when the server converts the
   video, and on Linux it couldn't open the address of a subtitle file.
+* **Languages for each show** (`0003`). **Languages** on a show's page sets its default audio and subtitle language.
+  Audio and subtitles picked while watching carry over to the show's next episodes and leave those defaults alone. Turn
+  that off with **Keep for next episodes** in the player's settings. Changing one never changes the other. Both are
+  saved in Switchfin on that PC, not on the Jellyfin server.
 
 The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
 

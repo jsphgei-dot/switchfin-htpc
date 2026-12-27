@@ -1,0 +1,898 @@
+From 54788124f210c19e0f78dd131b00337abaee00ef Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:25:55 -0800
+Subject: [PATCH 3/3] feat: set languages per show and keep track choices
+ between episodes
+
+A show's page gets a Languages button for its default audio and subtitle language. What's picked in the player carries
+over to the show's other episodes by language and title, without changing those defaults, and can be turned off.
+Audio and subtitles are chosen apart, and a server that converts is always told both, so it can't pick the other again.
+---
+ app/include/activity/player_view.hpp  |   2 +
+ app/include/api/jellyfin/media.hpp    |  10 +-
+ app/include/tab/media_series.hpp      |   5 +
+ app/include/utils/config.hpp          |   9 ++
+ app/include/utils/track_prefs.hpp     | 105 +++++++++++++++++++
+ app/include/view/player_setting.hpp   |  31 ++++--
+ app/src/activity/player_view.cpp      |  30 ++++--
+ app/src/tab/media_series.cpp          |  85 ++++++++++++++++
+ app/src/tab/playlist.cpp              |   1 +
+ app/src/utils/config.cpp              |  28 ++++++
+ app/src/view/player_setting.cpp       | 139 ++++++++++++++++----------
+ resources/i18n/en-US/main.json        |   7 +-
+ resources/xml/tabs/series.xml         |   6 ++
+ resources/xml/view/player_setting.xml |   2 +
+ tests/track_prefs_test.cpp            |  38 +++++++
+ 15 files changed, 428 insertions(+), 70 deletions(-)
+ create mode 100644 app/include/utils/track_prefs.hpp
+ create mode 100644 tests/track_prefs_test.cpp
+
+diff --git a/app/include/activity/player_view.hpp b/app/include/activity/player_view.hpp
+index c2b6dc7..658ab7f 100644
+--- a/app/include/activity/player_view.hpp
++++ b/app/include/activity/player_view.hpp
+@@ -15,6 +15,8 @@ public:
+     PlayerView(const jellyfin::Item& item, const uint64_t seekTicks = 0, const std::string& = "");
+     ~PlayerView();
+ 
++    /// Series whose language settings apply
++    void setShow(const std::string& seriesId);
+     void setSeries(const std::string& seriesId);
+     void setTitie(const std::string& title);
+ 
+diff --git a/app/include/api/jellyfin/media.hpp b/app/include/api/jellyfin/media.hpp
+index 06c26ad..a4e4ccb 100644
+--- a/app/include/api/jellyfin/media.hpp
++++ b/app/include/api/jellyfin/media.hpp
+@@ -161,10 +161,11 @@ struct Stream {
+     long Channels = 0;
+     bool IsDefault = false;
+     bool IsExternal = false;
++    bool IsForced = false;
+     std::string DeliveryUrl;
+ };
+ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Stream, Codec, DisplayTitle, Language, Type, HeightRange, VideoRange,
+-    Index, Height, Channels, IsDefault, IsExternal, DeliveryUrl);
++    Index, Height, Channels, IsDefault, IsExternal, IsForced, DeliveryUrl);
+ 
+ struct Source {
+     std::string Id;
+@@ -172,8 +173,8 @@ struct Source {
+     std::string Path;
+     std::string Container;
+     std::string LiveStreamId;
+-    int DefaultAudioStreamIndex;
+-    int DefaultSubtitleStreamIndex;
++    int DefaultAudioStreamIndex = -1;
++    int DefaultSubtitleStreamIndex = -1;
+     bool SupportsDirectPlay;
+     bool SupportsDirectStream;
+     bool SupportsTranscoding;
+@@ -278,9 +279,10 @@ struct Track : public Item {
+     std::string AlbumPrimaryImageTag;
+     std::vector<std::string> Artists;
+     std::string SeriesName;
++    nlohmann::json SeriesId;
+ };
+ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Track, Id, Name, Type, IndexNumber, ParentIndexNumber, RunTimeTicks,
+-    ProductionYear, Chapters, CommunityRating, SeriesName, Album, AlbumId, AlbumPrimaryImageTag, Artists, UserData);
++    ProductionYear, Chapters, CommunityRating, SeriesName, SeriesId, Album, AlbumId, AlbumPrimaryImageTag, Artists, UserData);
+ 
+ struct Program {
+     std::string Name;
+diff --git a/app/include/tab/media_series.hpp b/app/include/tab/media_series.hpp
+index 0c8930c..0473ae1 100644
+--- a/app/include/tab/media_series.hpp
++++ b/app/include/tab/media_series.hpp
+@@ -50,6 +50,7 @@ private:
+     BRLS_BIND(IconButton, btnPlay, "series/play");
+     BRLS_BIND(IconButton, btnDownload, "series/download");
+     BRLS_BIND(IconButton, btnFavorite, "series/favorite");
++    BRLS_BIND(IconButton, btnLanguages, "series/languages");
+     BRLS_BIND(brls::Header, labelSeasons, "series/label/seasons");
+     BRLS_BIND(HRecyclerFrame, seasons, "series/seasons");
+     BRLS_BIND(brls::Header, labelSimilar, "series/label/similar");
+@@ -70,6 +71,10 @@ private:
+     void doDownloadSeries();
+     void updateDownloadButton();
+ 
++    /// default audio and subtitle language of the show
++    void doLanguages();
++    void selectLanguage(bool subtitle, std::vector<std::string> codes);
++
+     bool doFavorite();
+     bool unFavorite();
+     void updateFavoriteButton(bool favorite);
+diff --git a/app/include/utils/config.hpp b/app/include/utils/config.hpp
+index aeb3377..0a0e680 100644
+--- a/app/include/utils/config.hpp
++++ b/app/include/utils/config.hpp
+@@ -5,6 +5,7 @@
+ #include <borealis/core/theme.hpp>
+ #include <api/jellyfin/system.hpp>
+ #include <atomic>
++#include "utils/track_prefs.hpp"
+ 
+ class AppVersion {
+ public:
+@@ -86,6 +87,9 @@ public:
+         PLAYER_ASPECT,
+         PLAYER_TV_MODE,
+         PLAYER_LATENCY_HACKS,
++        PLAYER_KEEP_TRACKS,
++        SHOW_LANGUAGES,
++        SHOW_TRACKS,
+         DANMAKU,
+         DANMAKU_ON,
+         DANMAKU_STYLE_AREA,
+@@ -185,6 +189,11 @@ public:
+     const std::string& getUserName() const { return this->currentUser().name; }
+     const std::string& getToken() const { return this->currentUser().access_token; }
+     const std::string& getUrl() const { return this->server_url; }
++    /// One show's saved audio ("audio") or subtitle ("sub") choice, from SHOW_LANGUAGES or SHOW_TRACKS
++    track_prefs::Wish getShowTrack(const Item item, const std::string& show, const std::string& kind) const;
++    /// An empty wish removes the choice
++    void setShowTrack(
++        const Item item, const std::string& show, const std::string& kind, const track_prefs::Wish& wish);
+     bool isAdmin() const { return this->currentUser().is_admin; }
+     const jellyfin::UserConfig& userConfig() const { return this->currentUser().config; }
+     void addRemote(const AppRemote& r);
+diff --git a/app/include/utils/track_prefs.hpp b/app/include/utils/track_prefs.hpp
+new file mode 100644
+index 0000000..a370019
+--- /dev/null
++++ b/app/include/utils/track_prefs.hpp
+@@ -0,0 +1,105 @@
++#pragma once
++
++#include "api/jellyfin/media.hpp"
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <string>
++#include <vector>
++
++/// Audio and subtitle choices that outlive one video. Each kind is matched on its own, by language and title.
++namespace track_prefs {
++
++constexpr int kNoMatch = -2;
++
++struct Wish {
++    std::string lang;
++    std::string title;
++    bool off = false;
++
++    bool empty() const { return !off && lang.empty() && title.empty(); }
++};
++NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Wish, lang, title, off);
++
++/// {code, other three letter code, two letter code, name}
++inline const std::vector<std::array<std::string, 4>>& languages() {
++    static const std::vector<std::array<std::string, 4>> list = {
++        {"ara", "", "ar", "Arabic"}, {"bul", "", "bg", "Bulgarian"}, {"cat", "", "ca", "Catalan"},
++        {"chi", "zho", "zh", "Chinese"}, {"cze", "ces", "cs", "Czech"}, {"dan", "", "da", "Danish"},
++        {"dut", "nld", "nl", "Dutch"}, {"eng", "", "en", "English"}, {"est", "", "et", "Estonian"},
++        {"fil", "tgl", "tl", "Filipino"}, {"fin", "", "fi", "Finnish"}, {"fre", "fra", "fr", "French"},
++        {"ger", "deu", "de", "German"}, {"gre", "ell", "el", "Greek"}, {"heb", "", "he", "Hebrew"},
++        {"hin", "", "hi", "Hindi"}, {"hrv", "", "hr", "Croatian"}, {"hun", "", "hu", "Hungarian"},
++        {"ice", "isl", "is", "Icelandic"}, {"ind", "", "id", "Indonesian"}, {"ita", "", "it", "Italian"},
++        {"jpn", "", "ja", "Japanese"}, {"kor", "", "ko", "Korean"}, {"lav", "", "lv", "Latvian"},
++        {"lit", "", "lt", "Lithuanian"}, {"may", "msa", "ms", "Malay"}, {"nor", "nob", "no", "Norwegian"},
++        {"per", "fas", "fa", "Persian"}, {"pol", "", "pl", "Polish"}, {"por", "", "pt", "Portuguese"},
++        {"rum", "ron", "ro", "Romanian"}, {"rus", "", "ru", "Russian"}, {"slo", "slk", "sk", "Slovak"},
++        {"slv", "", "sl", "Slovenian"}, {"spa", "", "es", "Spanish"}, {"srp", "", "sr", "Serbian"},
++        {"swe", "", "sv", "Swedish"}, {"tam", "", "ta", "Tamil"}, {"tel", "", "te", "Telugu"},
++        {"tha", "", "th", "Thai"}, {"tur", "", "tr", "Turkish"}, {"ukr", "", "uk", "Ukrainian"},
++        {"vie", "", "vi", "Vietnamese"},
++    };
++    return list;
++}
++
++inline std::string lower(std::string s) {
++    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
++    return s;
++}
++
++/// One code per language: "ja", "ja-JP" and "jpn" are the same, and an unknown language is empty.
++inline std::string normalize(const std::string& code) {
++    const std::string c = lower(code.substr(0, code.find_first_of("-_")));
++    if (c == "und" || c == "unk") return {};
++    for (const auto& l : languages())
++        if (!c.empty() && (c == l[0] || c == l[1] || c == l[2])) return l[0];
++    return c;
++}
++
++inline std::string name(const std::string& code) {
++    const std::string c = normalize(code);
++    for (const auto& l : languages())
++        if (c == l[0]) return l[3];
++    return c;
++}
++
++/// Tracks that only cover part of a video, which a plain language choice shouldn't pick.
++inline bool isPartial(const std::string& title, bool forced) {
++    const std::string t = lower(title);
++    return forced || t.find("forced") != t.npos || t.find("sign") != t.npos || t.find("song") != t.npos ||
++           t.find("comment") != t.npos;
++}
++
++/// Stream.Index of the best track for a wish, -1 for subtitles off, or kNoMatch.
++inline int match(const std::vector<jellyfin::Stream>& streams, const std::string& type, const Wish& wish) {
++    if (wish.empty()) return kNoMatch;
++    if (wish.off) return -1;
++    const std::string lang = normalize(wish.lang);
++    int best = kNoMatch, bestScore = -1;
++    for (const auto& s : streams) {
++        if (s.Type != type) continue;
++        const bool sameTitle = !wish.title.empty() && s.DisplayTitle == wish.title;
++        if (normalize(s.Language) != lang || (lang.empty() && !sameTitle)) continue;
++        const int score = (sameTitle ? 4 : 0) +
++                          (isPartial(s.DisplayTitle, s.IsForced) == isPartial(wish.title, false) ? 2 : 0) +
++                          (s.IsDefault ? 1 : 0);
++        if (score > bestScore) {
++            best = static_cast<int>(s.Index);
++            bestScore = score;
++        }
++    }
++    return best;
++}
++
++/// First wish that has a track in this video.
++inline int choose(
++    const std::vector<jellyfin::Stream>& streams, const std::string& type, const std::vector<Wish>& wishes) {
++    for (const auto& w : wishes) {
++        const int index = match(streams, type, w);
++        if (index != kNoMatch) return index;
++    }
++    return kNoMatch;
++}
++
++}  // namespace track_prefs
+diff --git a/app/include/view/player_setting.hpp b/app/include/view/player_setting.hpp
+index a454970..881dea1 100644
+--- a/app/include/view/player_setting.hpp
++++ b/app/include/view/player_setting.hpp
+@@ -28,6 +28,8 @@ public:
+     /// The user's choice plus the Stream.Index -> mpv id map for one track kind.
+     struct TrackState {
+         int selected;
++        /// Chosen by hand in this video, not by a saved or server default
++        bool picked = false;
+         std::map<int, int64_t> index2Id;
+ 
+         TrackState() : selected(kUnset) {}
+@@ -39,6 +41,7 @@ public:
+ 
+         void clear() {
+             selected = kUnset;
++            picked = false;
+             index2Id.clear();
+         }
+     };
+@@ -57,10 +60,17 @@ public:
+     /// Excludes "no subtitle".
+     static bool hasSubtitleStream() { return subTracks.selected >= 0; }
+ 
+-    static std::string externalOptions(const jellyfin::Source& src, bool direct);
++    /// Settle both kinds for a new video, each on its own, so later changes to one never move the other.
++    static void chooseTracks(const jellyfin::Source& src, bool direct);
+ 
+-    /// Rebuild the maps and switch mpv to the selection: user choice, then server default, then mpv.
+-    static void applyTrackSelection(const jellyfin::Source& src, bool direct);
++    /// Load options that attach the server's track files and drop track ids left over from the last video.
++    static std::string loadOptions(const jellyfin::Source& src, bool direct);
++
++    /// Switch mpv to the settled tracks. `loaded` also takes over mpv's own pick for a kind nothing settled.
++    static void applyTrackSelection(const jellyfin::Source& src, bool direct, bool loaded);
++
++    /// Series the video belongs to, empty for anything else
++    inline static std::string showId;
+ 
+     static void resetTrackSelection() {
+         audioTracks.clear();
+@@ -97,17 +107,24 @@ private:
+     /// Direct play: labels and indices from the server list. Transcode: MediaStreams only.
+     static void makeOptions(TrackOptions& subs, TrackOptions& audios, const jellyfin::Source* src, bool direct);
+ 
+-    /// Fill one dropdown; `selected` is updated when the user picks an entry.
+-    static void applyTrackOptions(brls::SelectorCell* cell, const TrackOptions& options, int& selected, bool direct);
++    /// Fill one dropdown; only its own `state` is updated when the user picks an entry.
++    static void applyTrackOptions(brls::SelectorCell* cell, const TrackOptions& options, TrackState& state, bool direct);
++
++    /// Save a hand made choice for the show's next episodes, if that's turned on.
++    static void keepTrack(const TrackState& state);
++
++    /// Rebuild the maps from `list`.
++    static void updateTracks(const std::vector<MPVTrackInfo>& list, const jellyfin::Source& src);
+ 
+-    /// Rebuild the maps from `list`, dropping stale selections.
+-    static void updateTracks(const std::vector<MPVTrackInfo>& list, const jellyfin::Source& src, bool direct);
++    /// Tracks of the current video
++    inline static std::vector<jellyfin::Stream> streams;
+ 
+     BRLS_BIND(brls::ScrollingFrame, settings, "player/settings");
+     BRLS_BIND(brls::Box, cancel, "player/cancel");
+ 
+     BRLS_BIND(brls::SelectorCell, subtitleTrack, "setting/track/subtitle");
+     BRLS_BIND(brls::SelectorCell, audioTrack, "setting/track/audio");
++    BRLS_BIND(brls::BooleanCell, btnKeepTracks, "setting/track/keep");
+     BRLS_BIND(brls::BooleanCell, btnBottomBar, "setting/player/bottom_bar");
+     BRLS_BIND(brls::BooleanCell, btnOSDOnToggle, "setting/player/osd_on_toggle");
+     BRLS_BIND(brls::BooleanCell, btnFullscreen, "setting/fullscreen");
+diff --git a/app/src/activity/player_view.cpp b/app/src/activity/player_view.cpp
+index 646b5ec..3a1fd29 100644
+--- a/app/src/activity/player_view.cpp
++++ b/app/src/activity/player_view.cpp
+@@ -16,6 +16,7 @@ using namespace brls::literals;
+ PlayerView::PlayerView(const jellyfin::Item& item, const uint64_t seekTicks, const std::string& sourceId)
+     : itemId(item.Id) {
+     PlayerSetting::resetTrackSelection();
++    PlayerSetting::showId.clear();
+ 
+     float width = brls::Application::contentWidth;
+     float height = brls::Application::contentHeight;
+@@ -63,7 +64,7 @@ PlayerView::PlayerView(const jellyfin::Item& item, const uint64_t seekTicks, con
+             break;
+         case MpvEventEnum::MPV_LOADED: {
+             PlayerSetting::applyTrackSelection(
+-                this->stream, this->playMethod != jellyfin::methodTranscode);
++                this->stream, this->playMethod != jellyfin::methodTranscode, true);
+             if (DanmakuCore::PLUGIN_ACTIVE && !this->stream.IsInfiniteStream) {
+                 this->requestDanmaku();
+             }
+@@ -71,7 +72,7 @@ PlayerView::PlayerView(const jellyfin::Item& item, const uint64_t seekTicks, con
+         }
+         case MpvEventEnum::TRACKS_CHANGED: {
+             if (this->playMethod != jellyfin::methodTranscode)
+-                PlayerSetting::applyTrackSelection(this->stream, true);
++                PlayerSetting::applyTrackSelection(this->stream, true, false);
+             break;
+         }
+         case MpvEventEnum::UPDATE_PROGRESS:
+@@ -127,7 +128,10 @@ PlayerView::~PlayerView() {
+     brls::Logger::debug("trying delete PlayerView...");
+ }
+ 
++void PlayerView::setShow(const std::string& seriesId) { PlayerSetting::showId = seriesId; }
++
+ void PlayerView::setSeries(const std::string& seriesId) {
++    this->setShow(seriesId);
+     std::string query = HTTP::encode_form({
+         {"isVirtualUnaired", "false"},
+         {"isMissing", "false"},
+@@ -178,6 +182,8 @@ bool PlayerView::playIndex(int index) {
+     auto& item = this->episodes.at(index);
+     this->itemId = item.Id;
+     this->requestedSourceId.clear();
++    // Stream numbers differ between files, so the next video's tracks are chosen again
++    PlayerSetting::resetTrackSelection();
+     this->setChapters(item.Chapters, item.RunTimeTicks);
+     this->playMedia(0);
+     view->setTitie(fmt::format("S{}E{} - {}", item.ParentIndexNumber, item.IndexNumber, item.Name));
+@@ -357,8 +363,10 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+         {"DeviceProfile", profile},
+     };
+ 
+-    if (auto audio = PlayerSetting::audioIndex()) param["AudioStreamIndex"] = *audio;
+-    if (auto subtitle = PlayerSetting::subtitleIndex()) param["SubtitleStreamIndex"] = *subtitle;
++    const auto audio = PlayerSetting::audioIndex();
++    const auto subtitle = PlayerSetting::subtitleIndex();
++    if (audio) param["AudioStreamIndex"] = *audio;
++    if (subtitle) param["SubtitleStreamIndex"] = *subtitle;
+     if (!this->requestedSourceId.empty()) param["MediaSourceId"] = this->requestedSourceId;
+     else if (!this->liveStreamId.empty()) param["MediaSourceId"] = this->stream.Id;
+     // Reuse the already opened tuner when playback is restarted (e.g. quality change)
+@@ -367,7 +375,7 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+     ASYNC_RETAIN
+     jellyfin::postJSON(
+         param,
+-        [ASYNC_TOKEN, seekTicks](const jellyfin::PlaybackResult& r) {
++        [ASYNC_TOKEN, seekTicks, audio, subtitle](const jellyfin::PlaybackResult& r) {
+             ASYNC_RELEASE
+ 
+             if (r.MediaSources.empty()) {
+@@ -410,6 +418,15 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+                     continue;
+                 }
+ 
++                if (!item.IsInfiniteStream) {
++                    const bool transcode = method == jellyfin::methodTranscode;
++                    // The server ignores the track numbers unless it's told which file they belong to
++                    this->requestedSourceId = item.Id;
++                    PlayerSetting::chooseTracks(item, !transcode);
++                    if (transcode && (PlayerSetting::audioIndex() != audio || PlayerSetting::subtitleIndex() != subtitle))
++                        return this->playMedia(seekTicks);
++                }
++
+                 if (!item.LiveStreamId.empty()) this->liveStreamId = item.LiveStreamId;
+                 // DirectPlay and DirectStream share the static stream; only the reported method differs
+                 if (url.empty()) url = svr + staticStreamUrl(this->itemId, item, r.PlaySessionId);
+@@ -418,8 +435,7 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+                 this->playMethod = std::move(method);
+                 this->stream = std::move(item);
+                 const bool direct = this->playMethod != jellyfin::methodTranscode;
+-                const std::string external = PlayerSetting::externalOptions(this->stream, direct);
+-                if (!external.empty()) ssextra << "," << external;
++                ssextra << "," << PlayerSetting::loadOptions(this->stream, direct);
+                 mpv.setUrl(url, ssextra.str());
+                 return;
+             }
+diff --git a/app/src/tab/media_series.cpp b/app/src/tab/media_series.cpp
+index 46753be..a11d81d 100644
+--- a/app/src/tab/media_series.cpp
++++ b/app/src/tab/media_series.cpp
+@@ -81,6 +81,11 @@ MediaSeries::MediaSeries(const jellyfin::Episode& item) {
+         return true;
+     });
+ 
++    this->btnLanguages->registerClickAction([this](...) {
++        this->doLanguages();
++        return true;
++    });
++
+     this->doSeason();
+     this->doSeries();
+     this->doSimilar();
+@@ -324,6 +329,85 @@ void MediaSeries::doSpecial() {
+         jellyfin::apiItemSpecial, AppConfig::instance().getUserId(), this->seriesId);
+ }
+ 
++void MediaSeries::doLanguages() {
++    brls::Application::blockInputs();
++    std::string query = HTTP::encode_form({
++        {"userId", AppConfig::instance().getUserId()},
++        {"isMissing", "false"},
++        {"fields", "MediaSources"},
++        {"limit", "30"},
++    });
++    ASYNC_RETAIN
++    jellyfin::getJSON<jellyfin::Result<jellyfin::Episode>>(
++        [ASYNC_TOKEN](const jellyfin::Result<jellyfin::Episode>& r) {
++            brls::Application::unblockInputs();
++            ASYNC_RELEASE
++            std::vector<std::string> codes[2];
++            for (const auto& episode : r.Items)
++                for (const auto& source : episode.MediaSources)
++                    for (const auto& s : source.MediaStreams) {
++                        if (s.Type != jellyfin::streamTypeAudio && s.Type != jellyfin::streamTypeSubtitle) continue;
++                        auto& list = codes[s.Type == jellyfin::streamTypeSubtitle];
++                        const std::string code = track_prefs::normalize(s.Language);
++                        if (!code.empty() && std::find(list.begin(), list.end(), code) == list.end())
++                            list.push_back(code);
++                    }
++
++            auto& conf = AppConfig::instance();
++            std::vector<std::string> rows;
++            for (const char* kind : {"audio", "sub"}) {
++                const auto wish = conf.getShowTrack(AppConfig::SHOW_LANGUAGES, this->seriesId, kind);
++                rows.push_back(fmt::format("{}: {}",
++                    kind[0] == 'a' ? "main/media/audio_language"_i18n : "main/media/subtitle_language"_i18n,
++                    wish.off       ? "main/player/none"_i18n
++                    : wish.empty() ? "main/media/server_default"_i18n
++                                   : track_prefs::name(wish.lang)));
++            }
++            auto* dropdown = new brls::Dropdown("main/media/languages"_i18n, rows, [](int) {}, 0,
++                [this, audio = codes[0], sub = codes[1]](int row) { this->selectLanguage(row == 1, row == 1 ? sub : audio); });
++            brls::Application::pushActivity(new brls::Activity(dropdown));
++        },
++        [ASYNC_TOKEN](const std::string& ex) {
++            brls::Application::unblockInputs();
++            ASYNC_RELEASE
++            brls::Application::notify(ex);
++        },
++        jellyfin::apiShowEpisodes, this->seriesId, query);
++}
++
++void MediaSeries::selectLanguage(bool subtitle, std::vector<std::string> codes) {
++    const std::string kind = subtitle ? "sub" : "audio";
++    const auto wish = AppConfig::instance().getShowTrack(AppConfig::SHOW_LANGUAGES, this->seriesId, kind);
++    if (!wish.lang.empty() && std::find(codes.begin(), codes.end(), wish.lang) == codes.end())
++        codes.push_back(wish.lang);
++
++    std::vector<track_prefs::Wish> wishes = {{}};
++    std::vector<std::string> labels = {"main/media/server_default"_i18n};
++    if (subtitle) {
++        wishes.push_back({"", "", true});
++        labels.push_back("main/player/none"_i18n);
++    }
++    for (const auto& code : codes) {
++        wishes.push_back({code, "", false});
++        labels.push_back(track_prefs::name(code));
++    }
++    int selected = 0;
++    for (size_t i = 1; i < wishes.size(); i++)
++        if (wishes[i].off == wish.off && wishes[i].lang == wish.lang) selected = (int)i;
++    if (wish.empty()) selected = 0;
++
++    auto* dropdown = new brls::Dropdown(subtitle ? "main/media/subtitle_language"_i18n : "main/media/audio_language"_i18n,
++        labels,
++        [show = this->seriesId, kind, wishes](int row) {
++            auto& conf = AppConfig::instance();
++            conf.setShowTrack(AppConfig::SHOW_LANGUAGES, show, kind, wishes[row]);
++            // A new default replaces what was kept from the player, for this kind only
++            conf.setShowTrack(AppConfig::SHOW_TRACKS, show, kind, {});
++        },
++        selected);
++    brls::Application::pushActivity(new brls::Activity(dropdown));
++}
++
+ void MediaSeries::doPlay() {
+     brls::Application::blockInputs();
+     std::string query = HTTP::encode_form({
+@@ -338,6 +422,7 @@ void MediaSeries::doPlay() {
+             ASYNC_RELEASE
+             if (r.Items.size() > 0) {
+                 PlayerView* view = new PlayerView(r.Items[0]);
++                view->setShow(this->seriesId);
+                 view->setTitie(
+                     fmt::format("S{}E{} - {}", r.Items[0].ParentIndexNumber, r.Items[0].IndexNumber, r.Items[0].Name));
+                 brls::sync([view]() { brls::Application::giveFocus(view); });
+diff --git a/app/src/tab/playlist.cpp b/app/src/tab/playlist.cpp
+index c594c40..91c32e6 100644
+--- a/app/src/tab/playlist.cpp
++++ b/app/src/tab/playlist.cpp
+@@ -103,6 +103,7 @@ public:
+         } else if (item.Type == jellyfin::mediaTypeEpisode) {
+             PlayerView* view = new PlayerView(item);
+             view->setTitie(fmt::format("S{}E{} - {}", item.ParentIndexNumber, item.IndexNumber, item.Name));
++            if (item.SeriesId.is_string()) view->setShow(item.SeriesId.get<std::string>());
+         } else {
+             brls::Logger::info("Playlist selected {}", item.Type);
+         }
+diff --git a/app/src/utils/config.cpp b/app/src/utils/config.cpp
+index feee76d..d4472ff 100644
+--- a/app/src/utils/config.cpp
++++ b/app/src/utils/config.cpp
+@@ -107,6 +107,9 @@ std::unordered_map<AppConfig::Item, AppConfig::Option> AppConfig::settingMap = {
+     {PLAYER_ASPECT, {"player_aspect", {"auto", "stretch", "crop", "4:3", "16:9"}}},
+     {PLAYER_TV_MODE, {"player_tv_mode"}},
+     {PLAYER_LATENCY_HACKS, {"player_latency_hacks"}},
++    {PLAYER_KEEP_TRACKS, {"player_keep_tracks"}},
++    {SHOW_LANGUAGES, {"show_languages"}},
++    {SHOW_TRACKS, {"show_tracks"}},
+     {DANMAKU, {"danmaku"}},
+     {DANMAKU_ON, {"danmaku_on"}},
+     {DANMAKU_STYLE_AREA, {"danmaku_style_area", {"1/4", "1/2", "3/4", "1"}, {25, 50, 75, 100}}},
+@@ -265,6 +268,31 @@ static std::string resolveTheme(const std::string& appTheme) {
+     return appTheme;
+ }
+ 
++track_prefs::Wish AppConfig::getShowTrack(
++    const Item item, const std::string& show, const std::string& kind) const {
++    const auto all = this->getItem(item, nlohmann::json::object());
++    try {
++        if (!show.empty()) return all.at(this->user_id).at(show).at(kind).get<track_prefs::Wish>();
++    } catch (const std::exception&) {
++        // Nothing saved for this show
++    }
++    return {};
++}
++
++void AppConfig::setShowTrack(
++    const Item item, const std::string& show, const std::string& kind, const track_prefs::Wish& wish) {
++    if (show.empty()) return;
++    auto all = this->getItem(item, nlohmann::json::object());
++    if (!all.is_object()) all = nlohmann::json::object();
++    if (wish.empty()) {
++        if (!all.contains(this->user_id) || !all[this->user_id].contains(show)) return;
++        all[this->user_id][show].erase(kind);
++    } else {
++        all[this->user_id][show][kind] = wish;
++    }
++    this->setItem(item, all);
++}
++
+ bool AppConfig::init() {
+     const std::string path = this->configDir() + "/config.json";
+ #if !defined(USE_BOOST_FILESYSTEM) || defined(_WIN32)
+diff --git a/app/src/view/player_setting.cpp b/app/src/view/player_setting.cpp
+index 401623e..35d29ed 100644
+--- a/app/src/view/player_setting.cpp
++++ b/app/src/view/player_setting.cpp
+@@ -38,12 +38,20 @@ PlayerSetting::PlayerSetting(const jellyfin::Source* src, const std::string& pla
+     TrackOptions subs, audios;
+     makeOptions(subs, audios, src, direct);
+ 
+-    applyTrackOptions(this->subtitleTrack, subs, subTracks.selected, direct);
+-    applyTrackOptions(this->audioTrack, audios, audioTracks.selected, direct);
++    applyTrackOptions(this->subtitleTrack, subs, subTracks, direct);
++    applyTrackOptions(this->audioTrack, audios, audioTracks, direct);
+     this->audioTrack->detail->setVisibility(brls::Visibility::GONE);
+ 
+     auto& conf = AppConfig::instance();
+ 
++    btnKeepTracks->init("main/setting/playback/keep_tracks"_i18n, conf.getItem(AppConfig::PLAYER_KEEP_TRACKS, true),
++        [&conf](bool value) {
++            conf.setItem(AppConfig::PLAYER_KEEP_TRACKS, value);
++            keepTrack(audioTracks);
++            keepTrack(subTracks);
++        });
++    if (showId.empty()) btnKeepTracks->setVisibility(brls::Visibility::GONE);
++
+ /// Fullscreen
+ #if (defined(__APPLE__) || defined(__linux__) || defined(_WIN32)) && !defined(ANDROID)
+     btnFullscreen->init(
+@@ -215,7 +223,7 @@ void PlayerSetting::setupEqualizer(brls::SliderCell* cell, const std::string& ti
+ }
+ 
+ void PlayerSetting::applyTrackOptions(
+-    brls::SelectorCell* cell, const TrackOptions& options, int& selected, bool direct) {
++    brls::SelectorCell* cell, const TrackOptions& options, TrackState& state, bool direct) {
+     if (options.entries.size() < 2) {
+         cell->setVisibility(brls::Visibility::GONE);
+         return;
+@@ -230,20 +238,61 @@ void PlayerSetting::applyTrackOptions(
+     int value = 0;
+     for (size_t i = 0; i < options.entries.size(); i++) {
+         const auto& o = options.entries[i];
+-        if (direct ? o.mpvId == currentId : o.index == selected) value = (int)i;
++        if (direct ? o.mpvId == currentId : o.index == state.selected) value = (int)i;
+     }
+ 
+     cell->init(brls::getStr(options.titleKey), std::move(labels), value,
+-        [entries = options.entries, direct, property = options.mpvProperty, &selected](int index) {
+-            auto& mpv = MPVCore::instance();
++        [entries = options.entries, direct, property = options.mpvProperty, &state](int index) {
+             const TrackOption& opt = entries[index];
+-            mpv.setInt(property, opt.mpvId);
+-            selected = opt.index;
++            state.selected = opt.index;
++            state.picked = true;
++            keepTrack(state);
++            if (direct) MPVCore::instance().setInt(property, opt.mpvId);
+             // Transcode rebuilds the URL; direct just reports the new pick
+             CustomEvent::instance().fire(direct ? TRACK_CHANGE : QUALITY_CHANGE, nullptr);
+         });
+ }
+ 
++void PlayerSetting::keepTrack(const TrackState& state) {
++    auto& conf = AppConfig::instance();
++    if (showId.empty() || !state.picked || !conf.getItem(AppConfig::PLAYER_KEEP_TRACKS, true)) return;
++    const bool subtitle = &state == &subTracks;
++    track_prefs::Wish wish;
++    wish.off = subtitle && state.selected == kNoSubtitle;
++    for (const auto& s : streams) {
++        if (state.selected < 0 || s.Index != state.selected) continue;
++        wish.lang = track_prefs::normalize(s.Language);
++        wish.title = s.DisplayTitle;
++    }
++    if (!wish.empty()) conf.setShowTrack(AppConfig::SHOW_TRACKS, showId, subtitle ? "sub" : "audio", wish);
++}
++
++void PlayerSetting::chooseTracks(const jellyfin::Source& src, bool direct) {
++    streams = src.MediaStreams;
++    auto& conf = AppConfig::instance();
++    const bool keep = conf.getItem(AppConfig::PLAYER_KEEP_TRACKS, true);
++
++    auto settle = [&](TrackState& state, const std::string& type, const char* kind, int serverDefault, int last) {
++        if (state.selected != kUnset) return;
++        std::vector<track_prefs::Wish> wishes;
++        if (keep) wishes.push_back(conf.getShowTrack(AppConfig::SHOW_TRACKS, showId, kind));
++        wishes.push_back(conf.getShowTrack(AppConfig::SHOW_LANGUAGES, showId, kind));
++        state.selected = track_prefs::choose(streams, type, wishes);
++        if (state.selected != kUnset) return;
++
++        for (const auto& s : streams)
++            if (s.Type == type && s.Index == serverDefault) state.selected = serverDefault;
++        // mpv picks one in direct play, and applyTrackSelection takes that over
++        if (state.selected == kUnset && !direct) state.selected = last;
++    };
++
++    int firstAudio = kUnset;
++    for (const auto& s : streams)
++        if (firstAudio == kUnset && s.Type == jellyfin::streamTypeAudio) firstAudio = static_cast<int>(s.Index);
++    settle(audioTracks, jellyfin::streamTypeAudio, "audio", src.DefaultAudioStreamIndex, firstAudio);
++    settle(subTracks, jellyfin::streamTypeSubtitle, "sub", src.DefaultSubtitleStreamIndex, kNoSubtitle);
++}
++
+ void PlayerSetting::registerHideBackground(brls::View* view) {
+     view->getFocusEvent()->subscribe([this](...) { this->setBackgroundColor(nvgRGBAf(0.0f, 0.0f, 0.0f, 0.0f)); });
+     view->getFocusLostEvent()->subscribe(
+@@ -310,7 +359,7 @@ int PlayerSetting::streamIndexOf(const MPVTrackInfo& t, const jellyfin::Source&
+     return kUnset;
+ }
+ 
+-void PlayerSetting::updateTracks(const std::vector<MPVTrackInfo>& list, const jellyfin::Source& src, bool direct) {
++void PlayerSetting::updateTracks(const std::vector<MPVTrackInfo>& list, const jellyfin::Source& src) {
+     // Only rebuild index2Id; `selected` is the user's choice and must survive re-applies.
+     auto fill = [&list, &src](TrackState& state, MPVTrackType type) {
+         state.index2Id.clear();
+@@ -322,66 +371,54 @@ void PlayerSetting::updateTracks(const std::vector<MPVTrackInfo>& list, const je
+     };
+     fill(audioTracks, MPVTrackType::Audio);
+     fill(subTracks, MPVTrackType::Subtitle);
+-
+-    // Transcode has no Stream.Index mapping: validating would drop a fresh selection
+-    if (!direct) return;
+-    if (audioTracks.selected >= 0 && audioTracks.idOf(audioTracks.selected) < 0) audioTracks.selected = kUnset;
+-    if (subTracks.selected >= 0 && subTracks.idOf(subTracks.selected) < 0) subTracks.selected = kUnset;
+ }
+ 
+-std::string PlayerSetting::externalOptions(const jellyfin::Source& src, bool direct) {
++std::string PlayerSetting::loadOptions(const jellyfin::Source& src, bool direct) {
+     if (!direct) {
+-        // A transcode leaves text subtitles out, so attach the chosen one; sid may still hold a direct play track id
+-        const int wanted = subtitleIndex().value_or(src.DefaultSubtitleStreamIndex);
++        // The server muxes the audio, but leaves text subtitles out, so attach the chosen one
++        if (!hasSubtitleStream()) return "aid=auto,sid=no";
+         for (const auto& s : src.MediaStreams) {
+-            if (s.Type != jellyfin::streamTypeSubtitle || s.Index != wanted || s.DeliveryUrl.empty()) continue;
+-            return fmt::format("sub-files-append={}{},sid=auto", AppConfig::instance().getUrl(), s.DeliveryUrl);
++            if (s.Type != jellyfin::streamTypeSubtitle || s.Index != subTracks.selected || s.DeliveryUrl.empty())
++                continue;
++            return fmt::format("aid=auto,sid=auto,sub-files-append={}{}", AppConfig::instance().getUrl(), s.DeliveryUrl);
+         }
+-        return {};
++        return "aid=auto,sid=auto";
+     }
+ 
+     // Plain sub-files and audio-files split their value at every ':' outside Windows, which breaks a URL.
+     // The append form takes one file as it is
+     const auto& svr = AppConfig::instance().getUrl();
+-    std::string options;
++    std::string options = "aid=auto,sid=auto";
+     for (const auto& s : src.MediaStreams) {
+         if (s.DeliveryUrl.empty()) continue;
+-        if (s.Type != jellyfin::streamTypeSubtitle && s.Type != jellyfin::streamTypeAudio) continue;
+-        if (!options.empty()) options.push_back(',');
+-        options += s.Type == jellyfin::streamTypeSubtitle ? "sub-files-append=" : "audio-files-append=";
+-        options += svr + s.DeliveryUrl;
++        if (s.Type == jellyfin::streamTypeSubtitle)
++            options += ",sub-files-append=" + svr + s.DeliveryUrl;
++        else if (s.Type == jellyfin::streamTypeAudio)
++            options += ",audio-files-append=" + svr + s.DeliveryUrl;
+     }
+     return options;
+ }
+ 
+-void PlayerSetting::applyTrackSelection(const jellyfin::Source& src, bool direct) {
+-    auto& mpv = MPVCore::instance();
+-    updateTracks(mpv.getTrackList(), src, direct);
+-
++void PlayerSetting::applyTrackSelection(const jellyfin::Source& src, bool direct, bool loaded) {
+     // Transcode tracks come from the server; only direct play can switch them here
+     if (!direct) return;
+ 
+-    // Untouched selections fall through to the server default, then to mpv's own
+-    // slang / subs-fallback logic
+-    if (const auto sub = subtitleIndex()) {
+-        const int64_t id = *sub == kNoSubtitle ? 0 : subTracks.idOf(*sub);  // kNoSubtitle = sid 0
+-        if (id >= 0) mpv.setInt("sid", id);
+-    } else if (src.DefaultSubtitleStreamIndex >= 0) {
+-        const int64_t id = subTracks.idOf(src.DefaultSubtitleStreamIndex);
+-        if (id >= 0) {
+-            mpv.setInt("sid", id);
+-            subTracks.selected = src.DefaultSubtitleStreamIndex;
+-        }
+-    }
+-
+-    if (const auto audio = audioIndex()) {
+-        const int64_t id = audioTracks.idOf(*audio);
+-        if (id >= 0) mpv.setInt("aid", id);
+-    } else if (src.DefaultAudioStreamIndex > 0) {
+-        const int64_t id = audioTracks.idOf(src.DefaultAudioStreamIndex);
+-        if (id >= 0) {
+-            mpv.setInt("aid", id);
+-            audioTracks.selected = src.DefaultAudioStreamIndex;
++    auto& mpv = MPVCore::instance();
++    updateTracks(mpv.getTrackList(), src);
++
++    auto apply = [&mpv, loaded](TrackState& state, const char* property) {
++        const int64_t current = mpv.getInt(property, 0);
++        if (state.selected == kUnset) {
++            if (!loaded) return;
++            for (const auto& [index, id] : state.index2Id)
++                if (id == current) state.selected = index;
++            if (current == 0 && &state == &subTracks) state.selected = kNoSubtitle;
++            return;
+         }
+-    }
++        // A track mpv hasn't opened yet stays chosen, and is set when it shows up
++        const int64_t id = state.selected == kNoSubtitle ? 0 : state.idOf(state.selected);
++        if (id >= 0 && id != current) mpv.setInt(property, id);
++    };
++    apply(audioTracks, "aid");
++    apply(subTracks, "sid");
+ }
+diff --git a/resources/i18n/en-US/main.json b/resources/i18n/en-US/main.json
+index bbbb4af..36d65fe 100644
+--- a/resources/i18n/en-US/main.json
++++ b/resources/i18n/en-US/main.json
+@@ -102,6 +102,10 @@
+     "descending": "Descending",
+     "name": "Name",
+     "seasons": "Seasons",
++    "languages": "Languages",
++    "audio_language": "Audio language",
++    "subtitle_language": "Subtitle language",
++    "server_default": "Server default",
+     "add_favorite": "Add to favorites",
+     "del_favorite": "Remove favorites",
+     "mark_played": "Mark played",
+@@ -227,7 +231,8 @@
+       "clip_point": "Show clip point of chapter",
+       "transcodec": "Codec",
+       "audio_channels": "Audio Channels",
+-      "subsync": "Subtitle Sync"
++      "subsync": "Subtitle Sync",
++      "keep_tracks": "Keep for next episodes"
+     },
+     "transcode": {
+       "header": "Transcode"
+diff --git a/resources/xml/tabs/series.xml b/resources/xml/tabs/series.xml
+index b69f715..e264d40 100644
+--- a/resources/xml/tabs/series.xml
++++ b/resources/xml/tabs/series.xml
+@@ -212,6 +212,12 @@
+                             icon="@res/icon/ico-heart-gray.svg"
+                             text="@i18n/main/media/add_favorite"
+                             marginLeft="12" />
++
++                        <IconButton
++                            id="series/languages"
++                            icon="@res/icon/ico-volume.svg"
++                            text="@i18n/main/media/languages"
++                            marginLeft="12" />
+                     </brls:Box>
+ 
+                     <TextBox
+diff --git a/resources/xml/view/player_setting.xml b/resources/xml/view/player_setting.xml
+index cab33a9..91f1090 100644
+--- a/resources/xml/view/player_setting.xml
++++ b/resources/xml/view/player_setting.xml
+@@ -45,6 +45,8 @@
+                         id="setting/track/audio" />
+                     <brls:SelectorCell
+                         id="setting/track/subtitle" />
++                    <brls:BooleanCell
++                        id="setting/track/keep" />
+                     <brls:SelectorCell
+                         id="setting/video/mirror" />
+                     <brls:SelectorCell
+diff --git a/tests/track_prefs_test.cpp b/tests/track_prefs_test.cpp
+new file mode 100644
+index 0000000..879528b
+--- /dev/null
++++ b/tests/track_prefs_test.cpp
+@@ -0,0 +1,38 @@
++// Checks how saved audio and subtitle choices find their track in another episode
++#include "utils/track_prefs.hpp"
++#include <cstdio>
++#include <cstdlib>
++using namespace track_prefs;
++using jellyfin::Stream;
++
++static Stream make(long index, const char* type, const char* lang, const char* title, bool def = false, bool forced = false) {
++    Stream s;
++    s.Index = index, s.Type = type, s.Language = lang, s.DisplayTitle = title, s.IsDefault = def, s.IsForced = forced;
++    return s;
++}
++#define CHECK(x) do { if (!(x)) { std::printf("failed: %s\n", #x); std::exit(1); } } while (0)
++
++int main() {
++    const std::vector<Stream> one = {make(0, "Video", "", "HEVC"), make(1, "Audio", "eng", "English", true),
++        make(2, "Audio", "jpn", "Japanese"), make(3, "Subtitle", "eng", "Signs & Songs", true),
++        make(4, "Subtitle", "eng", "Full Dialogue"), make(5, "Subtitle", "ger", "German")};
++    // Another release: external subtitles come first, so every number differs
++    const std::vector<Stream> two = {make(0, "Subtitle", "en", "Full Dialogue"), make(1, "Subtitle", "eng", "Signs & Songs"),
++        make(2, "Video", "", "H264"), make(3, "Audio", "ja", "Stereo"), make(4, "Audio", "en", "Stereo")};
++    CHECK(match(one, "Audio", {"jpn", "", false}) == 2);
++    CHECK(match(two, "Audio", {"jpn", "Japanese", false}) == 3);
++    CHECK(match(one, "Subtitle", {"eng", "", false}) == 4);
++    CHECK(match(two, "Subtitle", {"eng", "Signs & Songs", false}) == 1);
++    CHECK(match(two, "Subtitle", {"eng", "Full Dialogue", false}) == 0);
++    CHECK(match(two, "Subtitle", {"ger", "", false}) == kNoMatch);
++    CHECK(match(one, "Subtitle", {"", "", true}) == -1);
++    CHECK(match(one, "Audio", {}) == kNoMatch);
++    CHECK(match(one, "Audio", {"", "English", false}) == kNoMatch);
++    // A kept choice wins, and the show's language is used when that track is missing
++    CHECK(choose(two, "Subtitle", {{"ger", "German", false}, {"eng", "", false}}) == 0);
++    CHECK(choose(one, "Subtitle", {{"", "", true}, {"eng", "", false}}) == -1);
++    CHECK(choose(one, "Subtitle", {{}, {"eng", "", false}}) == 4);
++    CHECK(normalize("ja-JP") == "jpn" && normalize("deu") == "ger" && normalize("und").empty() && normalize("").empty());
++    CHECK(nlohmann::json(Wish{"jpn", "x", false}).get<Wish>().lang == "jpn");
++    std::puts("track choices: all checks passed");
++}
+-- 
+2.98.0
+
