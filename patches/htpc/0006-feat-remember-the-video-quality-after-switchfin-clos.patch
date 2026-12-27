@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:55:05 -0800
+Subject: [PATCH 6/6] feat: remember the video quality after switchfin closes
+
+The quality picked in the player went back to Auto each time Switchfin started.
+---
+ app/include/utils/config.hpp     | 1 +
+ app/src/activity/player_view.cpp | 1 +
+ app/src/utils/config.cpp         | 2 ++
+ 3 files changed, 4 insertions(+)
+
+diff --git a/app/include/utils/config.hpp b/app/include/utils/config.hpp
+index 0a0e680..17c1a3d 100644
+--- a/app/include/utils/config.hpp
++++ b/app/include/utils/config.hpp
+@@ -88,6 +88,7 @@ public:
+         PLAYER_TV_MODE,
+         PLAYER_LATENCY_HACKS,
+         PLAYER_KEEP_TRACKS,
++        PLAYER_VIDEO_QUALITY,
+         SHOW_LANGUAGES,
+         SHOW_TRACKS,
+         DANMAKU,
+diff --git a/app/src/activity/player_view.cpp b/app/src/activity/player_view.cpp
+index 5e73cbb..862a318 100644
+--- a/app/src/activity/player_view.cpp
++++ b/app/src/activity/player_view.cpp
+@@ -610,6 +610,7 @@ bool PlayerView::toggleQuality() {
+         "main/player/quality"_i18n, options,
+         [values](int selected) {
+             MPVCore::VIDEO_QUALITY = values[selected];
++            AppConfig::instance().setItem(AppConfig::PLAYER_VIDEO_QUALITY, MPVCore::VIDEO_QUALITY);
+             // picking Auto measures the bandwidth again before the stream restarts
+             if (MPVCore::VIDEO_QUALITY <= 0) Bandwidth::instance().reset();
+             CustomEvent::instance().fire(QUALITY_CHANGE, nullptr);
+diff --git a/app/src/utils/config.cpp b/app/src/utils/config.cpp
+index d4472ff..3c5ad4b 100644
+--- a/app/src/utils/config.cpp
++++ b/app/src/utils/config.cpp
+@@ -108,6 +108,7 @@ std::unordered_map<AppConfig::Item, AppConfig::Option> AppConfig::settingMap = {
+     {PLAYER_TV_MODE, {"player_tv_mode"}},
+     {PLAYER_LATENCY_HACKS, {"player_latency_hacks"}},
+     {PLAYER_KEEP_TRACKS, {"player_keep_tracks"}},
++    {PLAYER_VIDEO_QUALITY, {"player_video_quality"}},
+     {SHOW_LANGUAGES, {"show_languages"}},
+     {SHOW_TRACKS, {"show_tracks"}},
+     {DANMAKU, {"danmaku"}},
+@@ -411,6 +412,7 @@ bool AppConfig::init() {
+     MPVCore::VO = this->getItem(MPV_VO, MPVCore::VO);
+     MPVCore::HARDWARE_DEC = this->getItem(PLAYER_HWDEC, true);
+     MPVCore::FORCE_DIRECTPLAY = this->getItem(FORCE_DIRECTPLAY, false);
++    MPVCore::VIDEO_QUALITY = this->getItem(PLAYER_VIDEO_QUALITY, MPVCore::VIDEO_QUALITY);
+     MPVCore::VIDEO_CODEC = this->getItem(TRANSCODEC, MPVCore::VIDEO_CODEC);
+     MPVCore::AUDIO_CHANNELS = this->getItem(AUDIO_CHANNELS, MPVCore::AUDIO_CHANNELS);
+     // 初始化自定义的硬件加速方案

@@ -21,6 +21,8 @@ settings folder, so your sign in and shortcuts carry over.
 * **Subtitles are drawn into converted video** (`0005`). When the server converts the video, it now draws the chosen
   subtitles into the picture, so they have the server's size and styling. This needs Jellyfin 10.10 or later. Older
   servers send them as a separate file, as before.
+* **The video quality is remembered** (`0006`). The quality picked in the player stays after Switchfin closes. It went
+  back to Auto before.
 
 The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
 

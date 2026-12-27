@@ -159,6 +159,8 @@ modules:
         path: patches/htpc/0004-fix-stop-the-old-conversion-when-a-new-stream-replac.patch
       - type: patch
         path: patches/htpc/0005-feat-have-the-server-draw-subtitles-into-converted-v.patch
+      - type: patch
+        path: patches/htpc/0006-feat-remember-the-video-quality-after-switchfin-clos.patch
       - type: file
         path: switchfin.svg
         dest: scripts
