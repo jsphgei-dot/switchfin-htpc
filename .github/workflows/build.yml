@@ -1,0 +1,165 @@
+# Builds Switchfin for Linux and Windows from the upstream release in upstream-version with the htpc patches, then
+# releases both signed with the key in the SWITCHFIN_SIGNING_KEY secret. The suite installs only builds signed by that
+# key, so without it they are kept as workflow artifacts only
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flatpak
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q dbus-daemon flatpak
+          # Ubuntu 24.04 blocks the unprivileged user namespaces bubblewrap needs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/switchfin-htpc/state/ccache
+          key: ccache-${{ hashFiles('fun.dragonfly.switchfin.yaml', 'patches/htpc/*.patch') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ hashFiles('fun.dragonfly.switchfin.yaml', 'patches/htpc/*.patch') }}-
+            ccache-
+
+      - name: Build
+        # The builder installs the SDK over D-Bus and the runner has no session bus
+        run: dbus-run-session -- ./build.sh
+
+      - name: Play a video and check the OpenGL state
+        run: |
+          flatpak install --user -y --noninteractive --bundle ~/.cache/switchfin-htpc/switchfin-htpc.flatpak
+          dbus-run-session -- tools/gl_state_test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchfin-htpc-linux
+          path: ~/.cache/switchfin-htpc/switchfin-htpc.flatpak
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the version to build
+        id: version
+        shell: bash
+        run: |
+          echo "commit=$(sed -nE '/dragonflylee\/switchfin.git/{n;s/.*commit: //p}' fun.dragonfly.switchfin.yaml)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: dragonflylee/switchfin
+          ref: ${{ steps.version.outputs.commit }}
+          submodules: recursive
+          path: switchfin
+
+      - name: Apply the patches
+        shell: bash
+        working-directory: switchfin
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git am --3way ../patches/htpc/*.patch
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: mingw64
+          install: >-
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-cc
+            git
+            unzip
+
+      # The rest is what Switchfin's own Windows build does, with the packages it publishes for it
+      - name: Install the libraries
+        run: |
+          for pkg in glfw-3.5.1-1 curl-8.23.0-3 mpv-0.42.0-2 libmupdf-1.28.6-3 libwebp-1.6.0-1; do
+            curl -fsSLO "https://github.com/dragonflylee/switchfin/releases/download/mingw-packages/mingw-w64-x86_64-$pkg-any.pkg.tar.zst"
+          done
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          curl -fsSLO https://github.com/rainers/cv2pdb/releases/download/v0.54/cv2pdb-0.54.zip
+          unzip cv2pdb-0.54.zip cv2pdb64.exe -d /usr/bin
+
+      - name: Build
+        run: |
+          cmake -S switchfin -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DPLATFORM_DESKTOP=ON \
+            -DWIN32_TERMINAL=OFF \
+            -DZLIB_USE_STATIC_LIBS=ON \
+            -DUSE_SYSTEM_GLFW=ON \
+            -DUSE_D3D11=ON \
+            -DUSE_LIBROMFS=ON \
+            -DUSE_MUPDF=ON
+          cmake --build build
+
+      - name: Pack
+        run: |
+          mkdir -p out
+          cp build/Switchfin.exe "$MINGW_PREFIX/bin/libmpv-2.dll" "$MINGW_PREFIX/bin/libmupdf.dll" out/
+          cp switchfin/README.md switchfin/LICENSE out/
+
+      # In PowerShell since cv2pdb needs Visual Studio's own debug library, which it finds through the registry
+      - name: Split off the debug symbols
+        shell: pwsh
+        run: |
+          & "$(msys2 -c 'cygpath -w /usr/bin/cv2pdb64.exe')" out\Switchfin.exe
+          if (-not (Test-Path out\Switchfin.pdb)) { throw "no Switchfin.pdb was made" }
+          Compress-Archive -Path out\* -DestinationPath switchfin-htpc-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchfin-htpc-windows
+          path: switchfin-htpc-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SWITCHFIN_SIGNING_KEY: ${{ secrets.SWITCHFIN_SIGNING_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          merge-multiple: true
+
+      - name: Sign and release
+        run: |
+          if [ -z "$SWITCHFIN_SIGNING_KEY" ]; then
+            echo "::warning::no SWITCHFIN_SIGNING_KEY secret, so these builds are artifacts only and not released"
+            exit 0
+          fi
+          export SWITCHFIN_SIGNING_KEY_FILE=$RUNNER_TEMP/signing-key
+          (umask 077; printf '%s\n' "$SWITCHFIN_SIGNING_KEY" > "$SWITCHFIN_SIGNING_KEY_FILE")
+          tools/release.sh built/switchfin-htpc.flatpak built/switchfin-htpc-windows-x64.zip
+          rm -f "$SWITCHFIN_SIGNING_KEY_FILE"

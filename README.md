@@ -1,0 +1,30 @@
+# switchfin-htpc
+
+[Switchfin](https://github.com/dragonflylee/switchfin), the Jellyfin client for controllers, with a fix for playback on
+a TV. It's made for the [HTPC Suite](https://github.com/jsphgei-dot/htpc-suite). It keeps Switchfin's app ID and
+settings folder, so your sign in and shortcuts carry over.
+
+## Changes from Switchfin
+
+* **No black or colored dashes in the picture after changing the quality** (`0001`). Switchfin's menus leave OpenGL
+  blending on, and the video player libmpv expects it off, so a video could be mixed with what was on the screen
+  before. It showed with Intel Gen11 graphics on Linux, after going from a 10 bit video to an 8 bit one.
+
+The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
+
+## Building and releasing
+
+    ./build.sh               # builds ~/.cache/switchfin-htpc/switchfin-htpc.flatpak
+    tools/gl_state_test.sh   # plays a clip in the installed build and checks the OpenGL state of each frame
+
+Each push to `main` builds and tests both in `.github/workflows/build.yml`. With the `SWITCHFIN_SIGNING_KEY` secret set
+it also releases them, signed. Without it they stay workflow artifacts.
+
+To move to a new Switchfin version, change `upstream-version` and take over Flathub's
+[manifest](https://github.com/flathub/fun.dragonfly.switchfin), keeping the patch in its sources.
+
+## License
+
+The patches are under Switchfin's own license (Apache 2.0, see `LICENSE`).
+
+<sub>this code was made using ai assistance</sub>

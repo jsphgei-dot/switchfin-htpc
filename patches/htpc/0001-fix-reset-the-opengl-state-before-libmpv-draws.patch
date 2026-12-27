@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:34:24 -0800
+Subject: [PATCH] fix: reset the opengl state before libmpv draws
+
+nanovg leaves GL_BLEND enabled after each frame, and libmpv expects default state (render_gl.h) and never disables it.
+its first pass was blended with whatever the target held, which showed as black, green and blue dashes on intel gen11
+after switching from a 10 bit video to an 8 bit one. OpenGLRender::resetState() already did this but nothing called it.
+---
+ app/src/view/mpv_core.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/app/src/view/mpv_core.cpp b/app/src/view/mpv_core.cpp
+index e115005..59fbb57 100644
+--- a/app/src/view/mpv_core.cpp
++++ b/app/src/view/mpv_core.cpp
+@@ -601,6 +601,10 @@ void MPVCore::draw(brls::Rect area, float alpha) {
+         this->mpv_fbo.tex = videoContext->getFramebuffer();
+         videoContext->queueSignalFence(&readyFence);
+         videoContext->queueFlush();
++#endif
++#ifdef BOREALIS_USE_OPENGL
++        // libmpv needs default GL state, but NanoVG leaves GL_BLEND enabled after each frame
++        if (mpv_params == opengl_params) brls::Application::getPlatform()->getVideoContext()->resetState();
+ #endif
+         // 绘制视频
+         mpv_render_context_render(this->mpv_context, mpv_params);
+-- 
+2.98.0
+
