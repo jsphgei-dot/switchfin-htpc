@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:55:05 -0800
+Subject: [PATCH 5/6] feat: have the server draw subtitles into converted video
+
+Converted video showed subtitles from a separate file, at a different size from the server's. The server now draws the chosen
+subtitles into the picture, and Switchfin leaves the file out so they don't show twice.
+---
+ app/include/view/player_setting.hpp | 3 +++
+ app/src/activity/player_view.cpp    | 6 +++---
+ app/src/view/player_setting.cpp     | 9 +++++++--
+ 3 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/app/include/view/player_setting.hpp b/app/include/view/player_setting.hpp
+index 881dea1..f5c0487 100644
+--- a/app/include/view/player_setting.hpp
++++ b/app/include/view/player_setting.hpp
+@@ -63,6 +63,9 @@ public:
+     /// Settle both kinds for a new video, each on its own, so later changes to one never move the other.
+     static void chooseTracks(const jellyfin::Source& src, bool direct);
+ 
++    /// Whether a converting server draws the chosen subtitles into the picture
++    static bool burnsSubtitles(const jellyfin::Source& src);
++
+     /// Load options that attach the server's track files and drop track ids left over from the last video.
+     static std::string loadOptions(const jellyfin::Source& src, bool direct);
+ 
+diff --git a/app/src/activity/player_view.cpp b/app/src/activity/player_view.cpp
+index a44bb9a..5e73cbb 100644
+--- a/app/src/activity/player_view.cpp
++++ b/app/src/activity/player_view.cpp
+@@ -359,9 +359,7 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+ 
+     nlohmann::json param = {
+         {"UserId", AppConfig::instance().getUserId()},
+-#if defined(__PSV__)
+-        {"AlwaysBurnInSubtitleWhenTranscoding", PlayerSetting::hasSubtitleStream()},
+-#endif
++        {"AlwaysBurnInSubtitleWhenTranscoding", true},
+         {"AllowAudioStreamCopy", true},
+         {"AutoOpenLiveStream", true},
+         {"EnableDirectPlay", true},
+@@ -442,6 +440,8 @@ void PlayerView::playMedia(const uint64_t seekTicks) {
+                 this->playMethod = std::move(method);
+                 this->stream = std::move(item);
+                 const bool direct = this->playMethod != jellyfin::methodTranscode;
++                // The server leaves the subtitles out where it only copies the video
++                if (!direct && PlayerSetting::burnsSubtitles(this->stream)) url += "&allowVideoStreamCopy=false";
+                 ssextra << "," << PlayerSetting::loadOptions(this->stream, direct);
+                 mpv.setUrl(url, ssextra.str());
+                 return;
+diff --git a/app/src/view/player_setting.cpp b/app/src/view/player_setting.cpp
+index 35d29ed..f87e713 100644
+--- a/app/src/view/player_setting.cpp
++++ b/app/src/view/player_setting.cpp
+@@ -373,10 +373,15 @@ void PlayerSetting::updateTracks(const std::vector<MPVTrackInfo>& list, const je
+     fill(subTracks, MPVTrackType::Subtitle);
+ }
+ 
++bool PlayerSetting::burnsSubtitles(const jellyfin::Source& src) {
++    // Servers before 10.10 don't know the option and leave it out of the address
++    return hasSubtitleStream() && src.TranscodingUrl.find("alwaysBurnInSubtitleWhenTranscoding=true") != std::string::npos;
++}
++
+ std::string PlayerSetting::loadOptions(const jellyfin::Source& src, bool direct) {
+     if (!direct) {
+-        // The server muxes the audio, but leaves text subtitles out, so attach the chosen one
+-        if (!hasSubtitleStream()) return "aid=auto,sid=no";
++        // The server draws the subtitles into the picture, and its separate file would show them twice
++        if (!hasSubtitleStream() || burnsSubtitles(src)) return "aid=auto,sid=no";
+         for (const auto& s : src.MediaStreams) {
+             if (s.Type != jellyfin::streamTypeSubtitle || s.Index != subTracks.selected || s.DeliveryUrl.empty())
+                 continue;

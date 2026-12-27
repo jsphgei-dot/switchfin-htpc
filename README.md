@@ -18,6 +18,9 @@ settings folder, so your sign in and shortcuts carry over.
 * **Quality changes and the next episode don't trip up the server** (`0004`). After either, Switchfin sent the end of
   the old stream under the new stream's name. The server kept converting the old one for a minute and could stop the
   new one. The next episode could also lose its place.
+* **Subtitles are drawn into converted video** (`0005`). When the server converts the video, it now draws the chosen
+  subtitles into the picture, so they have the server's size and styling. This needs Jellyfin 10.10 or later. Older
+  servers send them as a separate file, as before.
 
 The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
 
