@@ -151,6 +151,8 @@ modules:
         commit: 30ad2bfc082065a40a2187b69cc1f8cb0adb71fd
       - type: patch
         path: patches/htpc/0001-fix-reset-the-opengl-state-before-libmpv-draws.patch
+      - type: patch
+        path: patches/htpc/0002-fix-load-the-chosen-subtitle-file-while-the-server-t.patch
       - type: file
         path: switchfin.svg
         dest: scripts

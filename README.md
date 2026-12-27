@@ -9,6 +9,8 @@ settings folder, so your sign in and shortcuts carry over.
 * **No black or colored dashes in the picture after changing the quality** (`0001`). Switchfin's menus leave OpenGL
   blending on, and the video player libmpv expects it off, so a video could be mixed with what was on the screen
   before. It showed with Intel Gen11 graphics on Linux, after going from a 10 bit video to an 8 bit one.
+* **Subtitles show at a lower quality** (`0002`). Switchfin 1.0.1 left out subtitle files when the server converts the
+  video, and on Linux it couldn't open the address of a subtitle file.
 
 The Linux build is Flathub's manifest with the patches added. The Windows build follows Switchfin's own.
 

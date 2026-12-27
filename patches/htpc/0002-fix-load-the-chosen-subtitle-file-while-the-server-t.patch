@@ -1,0 +1,65 @@
+From 530c30619d525399c2886aed06d629c893dc16c0 Mon Sep 17 00:00:00 2001
+From: jsphgei-dot <229203862+jsphgei-dot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:07:37 -0800
+Subject: [PATCH 2/3] fix: load the chosen subtitle file while the server
+ transcodes
+
+1.0.1 moved external subtitles from sub-add to loadfile's sub-files but skipped them for transcodes, so text subtitles
+never showed at a lower quality. sid keeps the track id of the direct play before it, which hid the only track too.
+Plain sub-files also splits its value at every ':' outside Windows, so a URL needs the append form.
+---
+ app/src/view/player_setting.cpp | 33 +++++++++++++++------------------
+ 1 file changed, 15 insertions(+), 18 deletions(-)
+
+diff --git a/app/src/view/player_setting.cpp b/app/src/view/player_setting.cpp
+index aa46753..401623e 100644
+--- a/app/src/view/player_setting.cpp
++++ b/app/src/view/player_setting.cpp
+@@ -330,29 +330,26 @@ void PlayerSetting::updateTracks(const std::vector<MPVTrackInfo>& list, const je
+ }
+ 
+ std::string PlayerSetting::externalOptions(const jellyfin::Source& src, bool direct) {
+-    if (!direct) return {};
++    if (!direct) {
++        // A transcode leaves text subtitles out, so attach the chosen one; sid may still hold a direct play track id
++        const int wanted = subtitleIndex().value_or(src.DefaultSubtitleStreamIndex);
++        for (const auto& s : src.MediaStreams) {
++            if (s.Type != jellyfin::streamTypeSubtitle || s.Index != wanted || s.DeliveryUrl.empty()) continue;
++            return fmt::format("sub-files-append={}{},sid=auto", AppConfig::instance().getUrl(), s.DeliveryUrl);
++        }
++        return {};
++    }
+ 
+-    // loadfile's options argument is parsed as a key/value list: ',' separates keys and each
+-    // value is taken literally, so a ':'-separated path list would be read as a single path.
+-    // Append one key per file instead: "sub-files=a,sub-files-append=b".
++    // Plain sub-files and audio-files split their value at every ':' outside Windows, which breaks a URL.
++    // The append form takes one file as it is
+     const auto& svr = AppConfig::instance().getUrl();
+     std::string options;
+-    auto appendUrl = [&options](const char* key, const std::string& url) {
+-        if (!options.empty()) options.push_back(',');
+-        options.append(key).push_back('=');
+-        options.append(url);
+-    };
+-    bool subsStarted = false, audiosStarted = false;
+     for (const auto& s : src.MediaStreams) {
+         if (s.DeliveryUrl.empty()) continue;
+-        const std::string url = svr + s.DeliveryUrl;
+-        if (s.Type == jellyfin::streamTypeSubtitle) {
+-            appendUrl(subsStarted ? "sub-files-append" : "sub-files", url);
+-            subsStarted = true;
+-        } else if (s.Type == jellyfin::streamTypeAudio) {
+-            appendUrl(audiosStarted ? "audio-files-append" : "audio-files", url);
+-            audiosStarted = true;
+-        }
++        if (s.Type != jellyfin::streamTypeSubtitle && s.Type != jellyfin::streamTypeAudio) continue;
++        if (!options.empty()) options.push_back(',');
++        options += s.Type == jellyfin::streamTypeSubtitle ? "sub-files-append=" : "audio-files-append=";
++        options += svr + s.DeliveryUrl;
+     }
+     return options;
+ }
+-- 
+2.98.0
+
